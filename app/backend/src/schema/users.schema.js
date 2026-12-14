@@ -1,5 +1,6 @@
 import { serial, text } from 'drizzle-orm/pg-core';
 import { table } from './table.js';
+import { col } from '../db/layout.js';
 
 export const users = table('users', {
   id: serial('id').primaryKey(),
@@ -12,7 +13,7 @@ export const users = table('users', {
 });
 
 export const access = table('access', {
-  user: text('User'),
-  classLevel: text('Class_level'),
+  user: text(col('User')),
+  classLevel: text(col('Class_level')),
   tag: text('tag'),
 });

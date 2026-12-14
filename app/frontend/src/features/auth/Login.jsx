@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, setToken, saveUser, peekLogoutReason, clearLogoutReason } from '../../api/index.js';
 import { IDLE_MINUTES, useCapsLock, CapsHint } from '../../security/index.js';
-import { Alert } from '../../components/ui/index.js';
+import { Alert, ThemeToggle } from '../../components/ui/index.js';
 import { asset } from '../../lib/format.js';
 
 const EyeIcon = ({ off }) => <svg viewBox="0 0 24 24" aria-hidden="true">{off
@@ -24,7 +24,7 @@ export default function Login({ onLogin }) {
     } catch (e2) { setErr(e2.message); setF(x => ({ ...x, password: '' })); } finally { setBusy(false); }
   };
   
-  return <main className="login">
+  return <main className="login"><ThemeToggle floating />
     <aside className="login__brand">
       <img src={asset('emblem.png')} alt="Government of Tamil Nadu emblem" />
       <h1>Admission Management System</h1>

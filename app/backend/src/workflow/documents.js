@@ -2,7 +2,7 @@ import { HttpError } from '../common/http.js';
 
 export const DOC_TYPES = { WILLING: 'Willing letter', TC: 'Transfer Certificate (TC)', COMMUNITY: 'Community certificate', PWD: 'PWD letter' };
 export const BASE_DOCS = ['WILLING', 'TC', 'COMMUNITY'];
-export const JOINED = ['3A', '3B'];
+export const JOINED = ['3A'];
 
 export const requiredFor = student => [...BASE_DOCS, ...(student?.disabilityStatus ? ['PWD'] : [])];
 
@@ -19,7 +19,7 @@ export function summarize(docs = {}, required = BASE_DOCS) {
   const c = { total: required.length,
     verified: required.filter(t => st(t) === 'VERIFIED').length, pending: required.filter(t => st(t) === 'PENDING').length,
     rejected: required.filter(t => st(t) === 'REJECTED').length, missing: required.filter(t => !docs[t]).length };
-  const state = c.verified === c.total ? 'VERIFIED' : c.pending ? 'PENDING' : c.rejected ? 'REJECTED' : c.missing === c.total ? 'NOT_SUBMITTED' : 'INCOMPLETE';
+  const state = c.verified === c.total ? 'VERIFIED' : c.rejected ? 'REJECTED' : c.pending ? 'PENDING' : c.missing === c.total ? 'NOT_SUBMITTED' : 'INCOMPLETE';
   return { ...c, state };
 }
 

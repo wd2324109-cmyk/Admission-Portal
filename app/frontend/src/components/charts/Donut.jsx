@@ -7,7 +7,7 @@ export default function Donut({ parts, label = 'Overall share' }) {
   return <div className="donut">
     <div className="donut__ring">
       <svg viewBox="0 0 170 170" role="img" aria-label={summary}>
-        <circle cx="85" cy="85" r={R} fill="none" stroke="#e8edf3" strokeWidth="18" />
+        <circle cx="85" cy="85" r={R} fill="none" stroke="var(--surface-3)" strokeWidth="18" />
         {parts.map(p => {
           const len = total ? (p.v / total) * C : 0;
           const el = <circle key={p.l} cx="85" cy="85" r={R} fill="none" stroke={p.c} strokeWidth="18" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} />;

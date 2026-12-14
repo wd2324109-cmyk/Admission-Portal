@@ -4,38 +4,59 @@ import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { studentLog } from '../schema/index.js';
 import { db } from '../db/index.js';
 import { HttpError } from '../common/http.js';
-import { likeEsc } from '../common/query.js';
-import { requireClass, scope, inScope } from '../common/access.js';
-import { studentTable, parseClass, norm, pick } from '../common/studentStore.js';
+import { likeEsc, sortOf, orderSql, textKey } from '../common/query.js';
+import { requireClass, scope, inScope, districtsOf } from '../common/access.js';
+import { studentTable, parseClass, norm, pick, logSnapshot } from '../common/studentStore.js';
 import { logStudent } from '../common/logs.js';
-import { joinSeat, releaseSeat, seatTable } from '../common/seats.js';
-import { reconcileSeatRefs, isRef } from '../common/seatRef.js';
-import { lockClass } from '../common/locks.js';
-import { saveUpload } from '../common/upload.js';
+import { groupSql, joinSeat, releaseSeat, reserveSeat, unreserveSeat, holdSeat, seatTable, allocateSeat, seatCategoriesOf, hasVacantSeat, releasePending, ownSeatForSelection, reconsiderSeat } from '../common/seats.js';
+import { reconcileSeatRefs } from '../common/seatRef.js';
+import { lockClass, lockDistrict } from '../common/locks.js';
+import { uploadFile } from '../common/bucket.js';
+import { saveFile, latestFile } from '../common/fileStore.js';
 import { getLetter, allLetters, putLetter, KINDS, STAGE_KINDS } from '../common/letters.js';
 import { UPLOADS } from '../common/paths.js';
-import { STATUS, GROUP_SQL, stateOf, groupOf, seatEffect, primary, statusColumns } from '../workflow/statuses.js';
+import { STATUS, GROUP_SQL, stateOf, groupOf, seatMove, seatOf, primary, statusColumns, CONVINCED, WAITING_CODES } from '../workflow/statuses.js';
 import { planAction, availableActions, nextCodes, assertFresh, VALID_CODES } from '../workflow/transitions.js';
 
 const SIZE = 25;
-export const view = (row, cls, role, prev) => {
+export const view = (row, cls, role) => {
   const st = stateOf(row);
-  if (prev) st.prev = prev;
   const next = role === 'SUPER_ADMIN' ? nextCodes(st).map(c => ({ code: c, label: STATUS[c].label })) : [];
-  return { ...norm(row, cls), ...statusColumns(primary(st)), state: { code: st.code, tag2: st.tag2, tag1: st.tag1 }, group: groupOf(st), vacancyRef: isRef(row.remark2) ? row.remark2 : null, statusCode: primary(st), statusLabel: STATUS[primary(st)]?.label ?? 'Not listed', actions: availableActions(role, st), nextStatuses: next };
+  return { ...norm(row, cls), ...statusColumns(primary(st)), state: { code: st.code, tag2: st.tag2, tag1: st.tag1 }, group: groupOf(st), vacancyRef: seatOf(st) !== 'NONE' ? (String(row.remark2 ?? '').trim() || null) : null, statusCode: primary(st), statusLabel: STATUS[primary(st)]?.label ?? 'Not listed', convinced: row.tag1 === CONVINCED && st.code === '3A', actions: availableActions(role, st), nextStatuses: next };
 };
 
-const SEAT_HOLDERS = ['1A', '2A', '7A'];
-const up = c => sql`upper(trim(coalesce(${c}, '')))`, U = v => String(v ?? '').trim().toUpperCase();
+const pickKeys = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k] ?? null]));
+export const LIST_FIELDS = ['id', 'emis', 'name', 'district', 'gender', 'medium', 'community', 'orank', 'selectedCategory', 'statusCode', 'statusLabel', 'group', 'admitStatus', 'convinced'];
+export const listRow = (row, cls, role, extra = []) => pickKeys(view(row, cls, role), [...LIST_FIELDS, ...extra]);
 
-// A TC Issued / joined student came from 3A or 3B; the TC reject step and the correction list need to know which.
-async function joinedBefore(tx, cls, row) {
-  if (stateOf(row).code !== '8A') return undefined;
-  const [lg] = await tx.select().from(studentLog).where(and(eq(studentLog.class, row.class ?? String(cls)), eq(studentLog.emis, row.emis), eq(studentLog.updateStatusAfter, '8A'), inArray(studentLog.updateStatusBefore, ['3A', '3B']))).orderBy(sql`${studentLog.id} desc`).limit(1);
-  return lg?.updateStatusBefore || '3A';
+const LATER_TC_ACTIONS = ['TC_SC_APPROVE', 'TC_SC_REJECT', 'TC_ENROLLMENT_APPROVE', 'TC_ENROLLMENT_REJECT'];
+const TC_STEP_NAME = { TC_RC_APPROVE: 'RC', TC_SC_APPROVE: 'SC' };
+export async function tcApproversOf(x, cls, row) {
+  if (row.emis == null) return [];
+  const logs = await x.select({ by: studentLog.updatedBy, tag: studentLog.tag1 }).from(studentLog)
+    .where(and(eq(studentLog.class, row.class ?? String(cls)), eq(studentLog.emis, row.emis), inArray(studentLog.tag1, ['TC_REQUEST', 'TC_RC_APPROVE', 'TC_SC_APPROVE'])))
+    .orderBy(sql`${studentLog.id} desc`).limit(50);
+  const out = [];
+  for (const l of logs) { if (l.tag === 'TC_REQUEST') break; out.push({ step: TC_STEP_NAME[l.tag], by: l.by }); }
+  return out;
+}
+export const rcApproverOf = async (x, cls, row) => (await tcApproversOf(x, cls, row)).find(a => a.step === 'RC')?.by ?? null;
+const samePersonMsg = steps => `You already approved this TC at the ${steps.join(' and ')} step, so this step must be done by another person.`;
+async function tcBlock(x, cls, row, user) {
+  const mine = (await tcApproversOf(x, cls, row)).filter(a => a.by === user.username).map(a => a.step);
+  return mine.length ? samePersonMsg([...new Set(mine)].reverse()) : null;
 }
 
-const nul = v => (v === '' || v === undefined ? null : v);
+const U = v => String(v ?? '').trim().toUpperCase();
+const districtOf = row => U(row.newDistcName) || U(row.district);
+
+async function betterRankedWaiting(tx, user, cls, row) {
+  if (!Number.isInteger(row.orank)) return [];
+  const T = studentTable(cls);
+  return tx.select({ emis: T.emis, name: T.name, orank: T.orank }).from(T)
+    .where(and(scope(user, cls), inArray(T.selectStatus, WAITING_CODES), sql`${T.orank} < ${row.orank}`, sql`upper(trim(${T.gender})) = ${U(row.gender)}`, sql`upper(trim(${T.medium})) = ${U(row.medium)}`))
+    .orderBy(asc(T.orank)).limit(5);
+}
 
 async function load(tx, user, cls, id, lock = false) {
   const T = studentTable(cls), q = tx.select().from(T).where(eq(T.id, +id || 0));
@@ -46,11 +67,15 @@ async function load(tx, user, cls, id, lock = false) {
 
 async function commit(tx, user, cls, row, patch) {
   const T = studentTable(cls), [after] = await tx.update(T).set(pick(cls, patch)).where(eq(T.id, row.id)).returning();
-  const eff = seatEffect(stateOf(row), stateOf(after));
-  if (eff === 'JOIN') await joinSeat(tx, norm(after, cls), cls, user);
-  if (eff === 'RELEASE') await releaseSeat(tx, norm(after, cls), cls, user);
-  // Keep the seat reference (remark2) in step with the new status: it shows while the student holds or occupies a seat and is cleared otherwise.
+  const mv = seatMove(stateOf(row), stateOf(after)), me = norm(after, cls);
+  if (mv === 'NONE>RESERVED' || mv === 'PENDING>RESERVED') await reserveSeat(tx, me, cls, user);
+  else if (mv === 'PENDING>NONE') await releasePending(tx, me, cls, user);
+  else if (mv === 'RESERVED>JOINED' || mv === 'NONE>JOINED') await joinSeat(tx, me, cls, user);
+  else if (mv === 'RESERVED>NONE') await unreserveSeat(tx, me, cls, user);
+  else if (mv === 'JOINED>RESERVED') await holdSeat(tx, me, cls, user);
+  else if (mv === 'JOINED>NONE') await releaseSeat(tx, me, cls, user);
   let cur = after;
+  if (mv?.endsWith('>NONE') && 'remark2' in T) [cur = after] = await tx.update(T).set({ remark2: null }).where(eq(T.id, row.id)).returning();
   if (after.newDistcName) {
     await reconcileSeatRefs(tx, seatTable(cls), T, cls, { district: after.newDistcName, udise: after.newUdiseCode });
     [cur = after] = await tx.select().from(T).where(eq(T.id, row.id));
@@ -62,48 +87,72 @@ async function commit(tx, user, cls, row, patch) {
 export const studentService = {
   async list({ user, query }) {
     const cls = await requireClass(user, parseClass(query.class)), T = studentTable(cls), term = String(query.search || '').trim();
-    if (query.view === 'notlisted' && user.role !== 'SUPER_ADMIN') throw new HttpError('Only the super admin can view the Not listed students', 403);
-    const g = Object.hasOwn(GROUP_SQL, query.view) ? sql.raw(GROUP_SQL[query.view]) : undefined, page = Math.max(1, parseInt(query.page, 10) || 1);
+    const g = Object.hasOwn(GROUP_SQL, query.view) ? groupSql(cls, T, query.view) : undefined, page = Math.max(1, parseInt(query.page, 10) || 1);
     const q = term ? or(ilike(T.name, `%${likeEsc(term)}%`), sql`${T.emis}::text like ${likeEsc(term) + '%'}`) : undefined;
-    const code = String(query.status || '').toUpperCase(), byCode = Object.hasOwn(STATUS, code) ? eq(T.selectStatus, code) : undefined;
-    // STATE and SUPER_ADMIN see every district, so they get a district filter (by the student's home district).
-    const multi = user.role === 'STATE' || user.role === 'SUPER_ADMIN', dist = multi ? String(query.district || '').trim().toUpperCase() : '';
-    const byDist = dist ? sql`upper(trim(${T.district})) = ${dist}` : undefined;
-    const where = and(scope(user, cls), g, byCode, byDist, q);
-    const [rows, [{ n }], names] = await Promise.all([
-      db.select().from(T).where(where).orderBy(sql`${T.orank} asc nulls last`, asc(T.id)).limit(SIZE).offset((page - 1) * SIZE),
+    const listOf = v => [...new Set((Array.isArray(v) ? v.join(',') : String(v ?? '')).split(',').map(x => x.trim().toUpperCase().slice(0, 60)).filter(Boolean))].slice(0, 50);
+    const norm1 = c => sql`upper(trim(${c}))`;
+    const anyOf = (c, vals) => (vals.length ? inArray(norm1(c), vals) : undefined);
+    const codes = listOf(query.status).filter(c => Object.hasOwn(STATUS, c)), byCode = codes.length ? inArray(T.selectStatus, codes) : undefined;
+    const multi = user.role === 'STATE' || user.role === 'SUPER_ADMIN', byDist = multi ? anyOf(T.district, listOf(query.district)) : undefined;
+    const FILTERS = { gender: T.gender, medium: T.medium, community: T.community, seat: T.selectedCategory };
+    const byCol = Object.entries(FILTERS).map(([k, c]) => anyOf(c, listOf(query[k])));
+    const where = and(scope(user, cls), g, byCode, byDist, q, ...byCol);
+    const optionsOf = async c => (await db.selectDistinct({ v: norm1(c) }).from(T).where(and(scope(user, cls), sql`trim(coalesce(${c}, '')) <> ''`))).map(r => r.v).sort();
+    const sortable = { emis: T.emis, name: textKey(T.name), district: textKey(T.district), gender: textKey(T.gender), medium: textKey(T.medium), community: textKey(T.community), rank: T.orank, seat: textKey(T.selectedCategory), status: textKey(T.selectStatus) };
+    const order = orderSql(sortOf(query, sortable), sortable, [sql`${T.orank} asc nulls last`, asc(T.id)]);
+    const [rows, [{ n }], names, ...opts] = await Promise.all([
+      db.select().from(T).where(where).orderBy(...order).limit(SIZE).offset((page - 1) * SIZE),
       db.select({ n: sql`count(*)::int` }).from(T).where(where),
-      multi ? db.selectDistinct({ d: sql`upper(trim(${T.district}))` }).from(T).where(sql`trim(coalesce(${T.district}, '')) <> ''`) : Promise.resolve(null)]);
-    return { rows: rows.map(r => view(r, cls, user.role)), total: n, pages: Math.max(1, Math.ceil(n / SIZE)), ...(names ? { districts: names.map(r => r.d).sort() } : {}) };
+      multi ? db.selectDistinct({ d: sql`upper(trim(${T.district}))` }).from(T).where(sql`trim(coalesce(${T.district}, '')) <> ''`) : Promise.resolve(null),
+      ...Object.values(FILTERS).map(optionsOf)]);
+    const options = Object.fromEntries(Object.keys(FILTERS).map((k, i) => [k, opts[i]]));
+    return { rows: rows.map(r => listRow(r, cls, user.role)), total: n, pages: Math.max(1, Math.ceil(n / SIZE)), options, ...(names ? { districts: names.map(r => r.d).sort() } : {}) };
   },
   async getById({ user, params }) {
     const cls = await requireClass(user, parseClass(params.cls)), row = await load(db, user, cls, params.id);
-    const prev = await joinedBefore(db, cls, row);
     const logs = row.emis == null || user.role !== 'SUPER_ADMIN' ? [] : await db.select().from(studentLog).where(and(eq(studentLog.class, row.class ?? String(cls)), eq(studentLog.emis, row.emis))).orderBy(sql`${studentLog.id} desc`).limit(50);
-    const letters = await allLetters(cls, row.id);
-    return { ...view(row, cls, user.role, prev), letters, logs: logs.map(l => ({ id: l.id, before: l.updateStatusBefore, after: l.updateStatusAfter, by: l.updatedBy, at: l.updatedAt, tag: l.tag1, remarks: l.remark1 })) };
+    const letters = await allLetters(cls, row.id), v = view(row, cls, user.role);
+    const blocked = v.actions?.some(a => LATER_TC_ACTIONS.includes(a.key ?? a)) ? await tcBlock(db, cls, row, user) : null;
+    if (blocked) Object.assign(v, { actions: v.actions.filter(a => !LATER_TC_ACTIONS.includes(a.key ?? a)), blockedReason: blocked });
+    return { ...v, letters, logs: logs.map(l => ({ id: l.id, before: l.updateStatusBefore, after: l.updateStatusAfter, by: l.updatedBy, at: l.updatedAt, tag: l.tag1, remarks: l.remark1 })) };
   },
 
   async act({ user, params, body }) {
     const cls = await requireClass(user, parseClass(params.cls));
-    let saved = [];
-    try {
-      await db.transaction(async tx => {
-        await lockClass(tx, cls);
-        const row = await load(tx, user, cls, params.id, true), st = stateOf(row);
-
-        assertFresh(body?.expect, st);
-        const prev = await joinedBefore(tx, cls, row);
-        if (prev) st.prev = prev;
-        const plan = planAction(user.role, st, body?.action, body?.remarks);
-        if (plan.needsLetter) {
-          for (const k of plan.letters) if (!body?.letters?.[k]?.fileData) throw new HttpError(`Upload the ${KINDS[k]} (PDF, JPG or PNG, under 3 MB)`);
-          for (const k of plan.letters) saved.push({ kind: k, ...(await saveUpload(body.letters[k].fileName, body.letters[k].fileData)) });
+    const planFor = async (tx, row) => {
+      const st = stateOf(row);
+      assertFresh(body?.expect, st);
+      return planAction(user.role, st, body?.action, body?.remarks);
+    };
+    const first = await planFor(db, await load(db, user, cls, params.id));
+    const saved = [];
+    if (first.needsLetter) {
+      for (const k of first.letters) if (!body?.letters?.[k]?.fileData) throw new HttpError(`Upload the ${KINDS[k]} (PDF, JPG or PNG, under 3 MB)`);
+      for (const k of first.letters) saved.push({ kind: k, ...(await uploadFile(body.letters[k].fileName, body.letters[k].fileData)) });
+    }
+    await db.transaction(async tx => {
+      await lockClass(tx, cls);
+      await lockDistrict(tx, cls, districtOf(await load(tx, user, cls, params.id)));
+      const row = await load(tx, user, cls, params.id, true);
+      const plan = await planFor(tx, row);
+      if (LATER_TC_ACTIONS.includes(plan.tag1)) { const blocked = await tcBlock(tx, cls, row, user); if (blocked) throw new HttpError(blocked, 403, { code: 'SAME_APPROVER' }); }
+      if (plan.needsLetter && plan.letters.some(k => !saved.some(s => s.kind === k))) throw new HttpError('The student was changed meanwhile. Nothing was applied; open the student again.', 409);
+      let seat = {};
+      if (plan.tag1 === 'WILLING') {
+        if (!body?.confirmRank) {
+          const better = await betterRankedWaiting(tx, user, cls, row);
+          if (better.length) throw new HttpError(`${better.length === 5 ? '5 or more' : better.length} better-ranked ${row.gender} / ${row.medium} student${better.length > 1 ? 's are' : ' is'} still Waiting: ${better.map(b => `${b.name} (rank ${b.orank})`).join(', ')}.`, 409, { code: 'BETTER_RANK_WAITING', better });
         }
-        await commit(tx, user, cls, row, { ...statusColumns(plan.after.code), tag2: plan.after.tag2 || null, tag1: plan.tag1, remark1: plan.remark1 });
-        for (const l of saved) await putLetter(cls, row.id, plan.tag1, l.kind, { fileName: l.name, stored: l.stored, by: user.username, at: new Date().toISOString() });
-      });
-    } catch (e) { for (const l of saved) await fs.unlink(path.join(UPLOADS, l.stored)).catch(() => {}); throw e; }
+        seat = await ownSeatForSelection(tx, row, cls, districtsOf(user));
+      }
+      if (plan.tag1 === 'RECONSIDER') seat = { remark2: await reconsiderSeat(tx, row, cls, user), newDistcName: null, newUdiseType: null, newUdiseCode: null, newSchoolName: null };
+      const remark1 = plan.remark1 ?? (['8B', '8C', '8D'].includes(plan.after.code) ? row.remark1 : null);
+      await commit(tx, user, cls, row, { ...statusColumns(plan.after.code), ...seat, tag2: plan.after.tag2 || null, tag1: plan.tag1, remark1 });
+      for (const l of saved) {
+        await saveFile(tx, cls, { studentId: row.id, emis: row.emis, group: 'LETTER', type: `${plan.tag1}-${l.kind}`, name: l.name, url: l.url, by: user.username });
+        await putLetter(cls, row.id, plan.tag1, l.kind, { fileName: l.name, by: user.username, at: new Date().toISOString() });
+      }
+    });
     return { ok: true };
   },
 
@@ -112,6 +161,8 @@ export const studentService = {
     if (!Object.hasOwn(STAGE_KINDS, stage) || !STAGE_KINDS[stage].includes(kind)) throw new HttpError('Unknown letter');
     const cls = await requireClass(user, parseClass(params.cls)), row = await load(db, user, cls, params.id), l = await getLetter(cls, row.id, stage, kind);
     if (!l) throw new HttpError('This letter has not been uploaded', 404);
+    const f = await latestFile(db, cls, row.id, 'LETTER', `${stage}-${kind}`);
+    if (f) return { url: f.fileUrl, name: f.fileName };
     return { file: path.join(UPLOADS, l.stored), name: l.fileName };
   },
 
@@ -121,15 +172,22 @@ export const studentService = {
     if (!note) throw new HttpError('Remarks are required for a correction');
     await db.transaction(async tx => {
       await lockClass(tx, cls);
+      await lockDistrict(tx, cls, districtOf(await load(tx, user, cls, params.id)));
       const row = await load(tx, user, cls, params.id, true);
-      const st = stateOf(row), prev = await joinedBefore(tx, cls, row);
+      const st = stateOf(row);
       assertFresh(body?.expect, st);
-      if (prev) st.prev = prev;
       if (!code || !nextCodes(st).includes(code)) throw new HttpError(`Correction can only move this student to the next status: ${nextCodes(st).map(c => STATUS[c].label).join(' or ') || 'none (this is the last status)'}`, 409);
-      if (!(row.newDistcName && row.selectedCategory)) throw new HttpError('This student has not been allotted to a school by a list yet', 409);
-      await commit(tx, user, cls, row, { ...statusColumns(code), tag1: 'OVERRIDE', remark1: note,
-        tag2: code === '8B' ? 'TC-DONE' : code === '8A' ? (row.tag2 && row.tag2 !== 'TC-DONE' ? row.tag2 : 'TC-RC') : null });
+      let seat = {};
+      if (['RESERVED', 'JOINED'].includes(seatOf({ code })) && ['NONE', 'PENDING'].includes(seatOf(st)) && !(await hasVacantSeat(tx, row, cls))) {
+        const home = districtOf(row);
+        seat = (home && await allocateSeat(tx, row, cls, [home])) || null;
+        if (!seat) throw new HttpError(`No vacant seat for ${row.name}: ${row.gender} / ${row.medium} / ${seatCategoriesOf(row).join(' or ')} in ${home || 'the student\'s district'}. Add a vacancy for that group in the vacancy table first.`, 409);
+        seat.remark2 = null;
+      }
+      if (seatOf({ code }) === 'PENDING' && seatOf(st) === 'NONE') seat = { remark2: await reconsiderSeat(tx, row, cls, user), newDistcName: null, newUdiseType: null, newUdiseCode: null, newSchoolName: null };
+      await commit(tx, user, cls, row, { ...statusColumns(code), ...seat, tag1: 'OVERRIDE', remark1: note, tag2: null });
     });
     return { ok: true };
   },
+
 };

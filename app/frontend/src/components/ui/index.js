@@ -9,3 +9,5 @@ export { default as ClassTabs } from './ClassTabs.jsx';
 export { default as PageHeader } from './PageHeader.jsx';
 export { default as Table } from './Table.jsx';
 export { default as Empty, Loading } from './Empty.jsx';
+export { default as MultiSelect } from './MultiSelect.jsx';
+export { default as ThemeToggle } from './ThemeToggle.jsx';

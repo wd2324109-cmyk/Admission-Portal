@@ -9,6 +9,7 @@ import { rateLimit } from './common/rateLimit.js';
 import { pool } from './db/index.js';
 import { describeProfile } from './db/profile.js';
 import { stampAllSeatRefs } from './stampSeatRefs.js';
+import { LAYOUT } from './db/layout.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -22,19 +23,19 @@ if (process.env.NODE_ENV === 'production' && !process.env.TRUST_PROXY)
 
 const WINDOW = 60 * 1000;
 app.use('/api', rateLimit({ max: +process.env.API_RATE_LIMIT_PER_MIN || 2000, windowMs: WINDOW }));
-const heavy = rateLimit({ max: +process.env.HEAVY_RATE_LIMIT_PER_MIN || 60, windowMs: WINDOW, message: 'Too many import, export or upload requests. Please wait a minute and try again.' });
+const heavy = rateLimit({ max: +process.env.HEAVY_RATE_LIMIT_PER_MIN || 60, windowMs: WINDOW, message: 'Too many export requests. Please wait a minute and try again.' });
 const writesOnly = mw => (req, res, next) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' ? next() : mw(req, res, next));
-app.use(['/api/export', '/api/import', '/api/lists', '/api/rank'], heavy);
+app.use('/api/export', heavy);
+app.use('/api/reports/excel', heavy);
 
 const signedIn = writesOnly(auth);
-app.use('/api/import', signedIn, express.json({ limit: '25mb' }));
 app.use('/api/students', signedIn, express.json({ limit: '12mb' }));
 app.use('/api/documents', signedIn, express.json({ limit: '20mb' }));
 app.use(express.json({ limit: '100kb' }));
 app.use('/api', apiHeaders);
 
 app.get('/api/health', async (req, res) => {
-  try { await pool.query('select 1'); res.json({ ok: true }); } catch { res.status(503).json({ ok: false }); }
+  try { await pool.query('select 1'); res.json({ ok: true, layout: LAYOUT }); } catch { res.status(503).json({ ok: false }); }
 });
 app.use('/api', api);
 app.use('/api', notFound);
@@ -54,8 +55,8 @@ app.use(errorHandler);
 
 const port = process.env.PORT || 4000;
 const server = app.listen(port, () => {
-  console.log('API on :' + port + '   database profile: ' + describeProfile());
-  stampAllSeatRefs().catch(e => console.error('Seat reference check skipped:', e?.message || e)); // fills in missing seat references on existing data; a no-op once they are right
+  console.log('API on :' + port + '   database profile: ' + describeProfile() + '   column layout: ' + LAYOUT);
+  stampAllSeatRefs().catch(e => console.error('Seat reference check skipped:', e?.cause?.message || e?.message || e));
 });
 
 process.on('unhandledRejection', e => console.error('\n!! Unhandled error (the server keeps running):', e?.message || e, '\n', e?.stack || ''));

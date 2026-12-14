@@ -3,6 +3,7 @@ import { access } from '../schema/index.js';
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
 import { CLASSES, studentTable } from './studentStore.js';
+import { availableSql, isAvailable, liveSeatSql } from './available.js';
 
 export const ACTIVE = 'ACTIVE';
 export const districtsOf = user => String(user.role === 'REGION' ? user.region ?? '' : user.district ?? '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
@@ -17,19 +18,18 @@ export async function requireClass(user, cls) {
   return +cls;
 }
 
-// A DMS only ever sees students allotted to its district (newDistcName). A Regional Coordinator also
-// sees the "Not listed" students of its region: they have no allotted district yet, so they are matched
-// on their home district instead (the same column the dashboard groups by).
 export function scope(user, cls) {
+  const T = studentTable(cls), visible = and(availableSql(T), sql`coalesce(trim(${T.selectStatus}), '') <> ''`);
   if (user.role === 'DISTRICT' || user.role === 'REGION') {
-    const T = studentTable(cls), d = districtsOf(user);
+    const d = districtsOf(user);
     if (!d.length) return sql`false`;
-    const col = user.role === 'REGION' ? sql`upper(trim(coalesce(nullif(trim(${T.newDistcName}), ''), ${T.district})))` : sql`upper(trim(${T.newDistcName}))`;
-    return inArray(col, d);
+    return and(visible, inArray(sql`upper(trim(coalesce(nullif(trim(${T.newDistcName}), ''), ${T.district})))`, d));
   }
-  return undefined;
+  return visible;
 }
 
-const homeOf = (user, st) => String((user.role === 'REGION' ? String(st.newDistcName ?? '').trim() || st.district : st.newDistcName) ?? '').trim().toUpperCase();
-export const inScope = (user, st) => user.role === 'SUPER_ADMIN' || user.role === 'STATE' || (['DISTRICT', 'REGION'].includes(user.role) && districtsOf(user).includes(homeOf(user, st)));
-export const seatScope = (user, T) => (['DISTRICT', 'REGION'].includes(user.role) ? (districtsOf(user).length ? inArray(sql`upper(trim(${T.newDistrict}))`, districtsOf(user)) : sql`false`) : undefined);
+const isListed = st => String(st.selectStatus ?? '').trim() !== '';
+const districtOf = st => String(String(st.newDistcName ?? '').trim() || st.district || '').trim().toUpperCase();
+export const inScope = (user, st) => isAvailable(st) && isListed(st)
+  && (['SUPER_ADMIN', 'STATE'].includes(user.role) || (['DISTRICT', 'REGION'].includes(user.role) && districtsOf(user).includes(districtOf(st))));
+export const seatScope = (user, T) => and(liveSeatSql(T), ['DISTRICT', 'REGION'].includes(user.role) ? (districtsOf(user).length ? inArray(sql`upper(trim(${T.newDistrict}))`, districtsOf(user)) : sql`false`) : undefined);

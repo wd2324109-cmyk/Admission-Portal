@@ -7,7 +7,7 @@ const { only } = await import('./auth.js');
 const ANY = 'any signed-in user', PUBLIC = 'public', ADMIN = ['SUPER_ADMIN'], NOT_DMS = ['SUPER_ADMIN', 'STATE', 'REGION'], DOCS = ['DISTRICT', 'SUPER_ADMIN'];
 const EXPECT = {
   'POST /auth/login': PUBLIC,
-  'POST /auth/logout': ANY, 'GET /auth/session': ANY, 'POST /auth/change-password': ANY,
+  'POST /auth/logout': ANY, 'GET /auth/session': ANY, 'POST /auth/role': ANY,
   'GET /dashboard': ANY,
   'GET /students': ANY, 'GET /students/:cls/:id': ANY,
   'POST /students/:cls/:id/action': ANY,
@@ -18,13 +18,13 @@ const EXPECT = {
   'POST /documents/:cls/:id': ['DISTRICT'],
   'POST /documents/:cls/:id/:type': ['DISTRICT'],
   'POST /documents/:cls/:id/:type/review': ADMIN,
-  'POST /rank/generate': ADMIN, 'POST /lists/generate': ADMIN,
-  'POST /import/students': ADMIN, 'POST /import/vacancies': ADMIN,
   'GET /logs/students': ADMIN, 'GET /logs/vacancies': ADMIN,
   'GET /export/master': ANY, 'GET /export/vacancies': NOT_DMS,
-  'GET /users': ADMIN, 'POST /users': ADMIN, 'POST /users/:id/reset-password': ADMIN, 'PUT /users/:id/access': ADMIN,
+  'GET /users': ADMIN, 'PUT /users/:id/access': ADMIN,
   'POST /users/:id/freeze': ADMIN, 'POST /users/:id/unfreeze': ADMIN,
-  'GET /list-requests': ['SUPER_ADMIN', 'DISTRICT'], 'POST /list-requests': ['DISTRICT'], 'POST /list-requests/:id/done': ADMIN,
+  'GET /admin/:cls/choices': ADMIN, 'POST /admin/:cls/students': ADMIN, 'POST /admin/:cls/seats': ADMIN,
+  'GET /reports/options': ADMIN, 'GET /reports': ADMIN, 'GET /reports/excel': ADMIN,
+  'GET /menus/frozen': ANY, 'GET /menus': ADMIN, 'PUT /menus/:key': ADMIN,
 };
 const NO_STATE = new Set();
 

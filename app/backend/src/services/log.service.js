@@ -11,7 +11,7 @@ export const logService = {
   },
   async vacancies({ query }) {
     const t = String(query.q || '').trim(), L = vacancyLogs;
-    const where = and(query.class ? eq(L.classLevel, +query.class) : undefined, t ? or(ilike(L.newDistrict, `%${likeEsc(t)}%`), ilike(L.updatedBy, `%${likeEsc(t)}%`), sql`${L.vacancyRefNo}::text like ${likeEsc(t) + '%'}`) : undefined);
+    const where = and(query.class ? eq(L.classLevel, +query.class) : undefined, t ? or(ilike(L.newDistrict, `%${likeEsc(t)}%`), ilike(L.updatedBy, `%${likeEsc(t)}%`), sql`${L.holderEmis}::text like ${likeEsc(t) + '%'}`, ilike(L.seatRef, `%${likeEsc(t)}%`)) : undefined);
     return db.select().from(L).where(where).orderBy(desc(L.id)).limit(Math.min(+query.limit || 300, 1000));
   },
 };

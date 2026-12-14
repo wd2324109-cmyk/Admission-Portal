@@ -45,7 +45,6 @@ export async function msmsLogin(username, password) {
   return { ...userData, loginReply: reply };
 }
 
-// The person's name from the MSMS login: the response body first, then the token. MSMS_NAME_FIELD (comma separated) overrides the guesses.
 const NAME_FIELDS = String(process.env.MSMS_NAME_FIELD || 'name,fullName,full_name,userFullName,staffName,displayName,userDisplayName,employeeName,hmName').split(',').map(x => x.trim()).filter(Boolean);
 const NAME_MAX = 120;
 export const nameFrom = d => {
@@ -56,6 +55,17 @@ export const nameFrom = d => {
       const v = src[k];
       if (typeof v === 'string' && v.trim()) return v.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX);
     }
+  }
+  return null;
+};
+
+const UDISE_KEYS = String(process.env.MSMS_UDISE_FIELD || 'udiseCode,udise_code,udise,schoolUdiseCode,schoolUdise,udiseNo,udiseNumber').split(',').map(x => x.trim()).filter(Boolean);
+const digits = v => String(v ?? '').replace(/\D/g, '');
+export const udiseOf = d => {
+  const reply = d?.loginReply;
+  for (const src of [d, reply, reply?.data, reply?.user, reply?.userData]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of UDISE_KEYS) { const v = digits(src[k]); if (v) return v; }
   }
   return null;
 };
@@ -88,19 +98,37 @@ const nameOf = v => { const n = norm(v); return ALIASES.get(n) || n; };
 const phoneOf = v => String(v ?? '').replace(/\D/g, '').slice(-10);
 
 const regionCache = new Map();
+async function loadRows(key, url, failMessage) {
+  const hit = regionCache.get(key);
+  if (hit && Date.now() - hit.at < REGION_TTL_MS) return hit.rows;
+  const res = await call(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new HttpError(failMessage, 502);
+  const rows = rowsOf(await res.json().catch(() => null)) || [];
+  if (rows.length) regionCache.set(key, { at: Date.now(), rows });
+  return rows;
+}
 export async function regionRows(regionCode) {
   const code = String(regionCode ?? '').trim();
   if (!code) return [];
-  const hit = regionCache.get(code);
-  if (hit && Date.now() - hit.at < REGION_TTL_MS) return hit.rows;
-  const res = await call(`${REGION_URL}?regionCode=${encodeURIComponent(code)}`, { headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new HttpError('MSMS could not give the districts of your region right now. Please try again in a moment.', 502);
-  const rows = rowsOf(await res.json().catch(() => null)) || [];
-  if (rows.length) regionCache.set(code, { at: Date.now(), rows });
-  return rows;
+  return loadRows(code, `${REGION_URL}?regionCode=${encodeURIComponent(code)}`, 'MSMS could not give the districts of your region right now. Please try again in a moment.');
 }
+export const allRows = () => loadRows('*', REGION_URL, 'MSMS could not give the school list right now. Please try again in a moment.');
 
-export const regionDistricts = async regionCode => districtsFrom(await regionRows(regionCode));
+export const schoolOf = r => r && ({
+  udiseCode: digits(r.udiseCode) || null, schoolName: r.schoolName ?? null, shortSchoolName: r.shortSchoolName ?? null,
+  districtId: r.districtId ?? null, districtName: r.districtName ?? null, regionCode: r.regionCode ?? null, regionName: r.regionName ?? null,
+  hmName: r.hmName ?? null, hmPhone: phoneOf(r.hmPhone) || null, rcName: r.rcName ?? null, rcPhone: phoneOf(r.rcPhone) || null,
+  raName: r.raName ?? null, raPhone: phoneOf(r.raPhone) || null, raCode: r.raCode ?? null });
+
+export function findSchool(rows, { udise, phone, districtId } = {}) {
+  const u = digits(udise);
+  if (u) { const r = rows.find(x => digits(x.udiseCode) === u); if (r) return schoolOf(r); }
+  const hasDistrict = districtId !== undefined && districtId !== null && String(districtId).trim() !== '';
+  const inDistrict = hasDistrict ? rows.filter(x => String(x.districtId) === String(districtId).trim()) : rows;
+  const p = phoneOf(phone);
+  if (p) { const r = inDistrict.find(x => phoneOf(x.hmPhone) === p); if (r) return schoolOf(r); }
+  return hasDistrict && inDistrict.length === 1 ? schoolOf(inDistrict[0]) : null;
+}
 
 export function districtsOfHm(rows, phone) {
   const mine = rows.filter(r => phoneOf(r.hmPhone) && phoneOf(r.hmPhone) === phoneOf(phone));
@@ -113,16 +141,40 @@ export async function profileFrom(userData) {
   const base = { username: String(userData.userName ?? '').trim(), name: nameFrom(userData), role, region: null, district: null };
   if (!base.username) throw new HttpError('MSMS returned a login without a username.', 502);
   if (role === 'STATE' || role === 'SUPER_ADMIN') return base;
-  const rows = await regionRows(userData.regionCode), districts = districtsFrom(rows);
   if (role === 'REGION') {
+    const districts = districtsFrom(await regionRows(userData.regionCode));
     if (!districts.length) throw new HttpError('The districts of your region could not be found in MSMS.', 403);
     return { ...base, region: districts.map(d => d.name).join(',') };
   }
-  const byId = districts.filter(d => d.id === String(userData.districtId ?? '').trim());
-  const mine = byId.length ? byId : districtsOfHm(rows, base.username);
-  if (!mine.length) throw new HttpError('Your district could not be identified from MSMS.', 403);
-  return { ...base, district: [...new Set(mine.map(d => d.name))].join(',') };
+  return { ...base, ...(await hmDistrict(userData, base.username)) };
 }
+
+export async function hmDistrict(userData, phone) {
+  const udise = udiseOf(userData), loginId = loginDistrictId(userData), loginName = loginDistrictName(userData);
+  let rows = await regionRows(userData.regionCode);
+  const missing = !rows.length
+    || (loginName ? !districtsFrom(rows).some(d => d.name === loginName) : loginId && !rows.some(r => String(r.districtId) === loginId))
+    || (udise && !rows.some(r => digits(r.udiseCode) === udise));
+  if (missing) rows = await allRows();
+
+  let mine = [];
+  if (loginName) mine = [{ id: loginId || (districtsFrom(rows).find(d => d.name === loginName)?.id ?? null), name: loginName }];
+  else if (loginId) mine = districtsFrom(rows).filter(d => d.id === loginId);
+  if (!mine.length && udise) { const r = rows.find(x => digits(x.udiseCode) === udise); if (r) mine = districtsFrom([r]); }
+  if (!mine.length) mine = districtsOfHm(rows, phone);
+  if (!mine.length) throw new HttpError('Your district could not be identified from MSMS.', 403);
+
+  const districtId = mine.length === 1 ? mine[0].id : (loginId || null);
+  const school = findSchool(rows, { udise, phone, districtId });
+  return { district: [...new Set(mine.map(d => d.name))].join(','), districtId, udiseCode: school?.udiseCode ?? udise };
+}
+
+const DISTRICT_ID_KEYS = String(process.env.MSMS_DISTRICT_ID_FIELD || 'districtId,district_id,districtCode,district_code').split(',').map(x => x.trim()).filter(Boolean);
+const DISTRICT_NAME_KEYS = String(process.env.MSMS_DISTRICT_NAME_FIELD || 'districtName,district_name,districtNameEn').split(',').map(x => x.trim()).filter(Boolean);
+const loginSources = d => [d, d?.loginReply, d?.loginReply?.data, d?.loginReply?.user, d?.loginReply?.userData].filter(s => s && typeof s === 'object');
+const loginValue = (d, keys) => { for (const s of loginSources(d)) { const v = first(s, keys); if (v !== null && typeof v !== 'object') return String(v).trim(); } return ''; };
+export const loginDistrictId = d => loginValue(d, DISTRICT_ID_KEYS);
+export const loginDistrictName = d => { const v = loginValue(d, DISTRICT_NAME_KEYS); return v ? nameOf(v) : ''; };
 
 export async function msmsSignIn(username, password) {
   return profileFrom(await msmsLogin(username, password));

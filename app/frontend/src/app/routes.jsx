@@ -3,10 +3,10 @@ import StudentDetails from '../features/students/StudentDetails.jsx';
 import Vacancies from '../features/vacancies/Vacancies.jsx';
 import DocumentVerification from '../features/documents/DocumentVerification.jsx';
 import TcRequests from '../features/tc/TcRequests.jsx';
-import ListRequests from '../features/listRequests/ListRequests.jsx';
-import ImportData from '../features/imports/ImportData.jsx';
 import Logs from '../features/logs/Logs.jsx';
 import Users from '../features/users/Users.jsx';
+import MenuFreeze from '../features/users/MenuFreeze.jsx';
+import Reports from '../features/reports/Reports.jsx';
 
 const everyone = () => true, admin = u => u.role === 'SUPER_ADMIN';
 
@@ -16,10 +16,10 @@ export const ROUTES = [
   { key: 'seats', label: 'Vacancy Management', icon: 'seat', section: 'Admission process', can: u => u.role !== 'DISTRICT', render: user => <Vacancies user={user} /> },
   { key: 'docs', label: 'Document Verification', icon: 'doc', section: 'Admission process', can: u => admin(u) || u.role === 'DISTRICT', render: user => <DocumentVerification user={user} /> },
   { key: 'tc', label: 'TC Requests', icon: 'list', section: 'Admission process', can: everyone, render: user => <TcRequests user={user} /> },
-  { key: 'listreq', label: 'List Requests', icon: 'clock', section: 'Admission process', can: admin, render: user => <ListRequests user={user} /> },
-  { key: 'import', label: 'Import Data & Lists', icon: 'up', section: 'Admission process', can: admin, render: user => <ImportData user={user} /> },
+  { key: 'reports', label: 'Reports', icon: 'list', section: 'Administration', can: admin, render: user => <Reports user={user} /> },
   { key: 'logs', label: 'Change History', icon: 'log', section: 'Administration', can: admin, render: () => <Logs /> },
   { key: 'users', label: 'Users & Access', icon: 'lock', section: 'Administration', can: admin, render: user => <Users me={user} /> },
+  { key: 'menus', label: 'Menu Freeze', icon: 'key', section: 'Administration', can: admin, render: () => <MenuFreeze /> },
 ];
 
-export const visibleRoutes = user => ROUTES.filter(r => r.can(user));
+export const visibleRoutes = (user, frozen = []) => ROUTES.filter(r => r.can(user) && (admin(user) || !frozen.includes(r.key)));

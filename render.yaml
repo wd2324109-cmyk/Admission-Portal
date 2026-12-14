@@ -30,12 +30,18 @@ services:
         value: core
       - key: DB_TABLE_PREFIX
         value: enrollment_             # change if your tables have a different prefix; use the exact names in the database
+      - key: DB_LAYOUT
+        value: v2                      # the database uses the lower-case columns from vacancy_ref_change.sql
       - key: DATABASE_SSL
         value: "true"                  # the database is reached over the internet
       - key: JWT_SECRET
         generateValue: true
       - key: UPLOADS_DIR
         value: /var/data/uploads
+      - key: PRESIGN_API_URL
+        value: https://n07agelk4l.execute-api.ap-south-1.amazonaws.com/uploadsv1
+      - key: CLOUDFRONT_URL
+        value: https://d2n7f898nmjqsn.cloudfront.net
       - key: TRUST_PROXY
         value: "true"
       - key: SESSION_IDLE_MINUTES

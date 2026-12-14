@@ -5,3 +5,10 @@ node_modules
 .env
 node_modules
 uploads/*
+
+# local test database (embedded PostgreSQL)
+.testdb/
+
+.env.*
+!.env.example
+.testdb-staging/

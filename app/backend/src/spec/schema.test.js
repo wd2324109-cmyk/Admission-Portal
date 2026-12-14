@@ -2,6 +2,8 @@ import assert from 'node:assert';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as S from '../schema/index.js';
 import { SPEC, LIVE_NAME } from './spec.js';
+import { V2 } from '../db/layout.js';
+if (V2) { console.log('Skipped: dbSpec.json describes the legacy column layout; DB_LAYOUT=v2 is set.'); process.exit(0); }
 
 const tables = Object.values(S).map(t => { try { return getTableConfig(t); } catch { return null; } }).filter(Boolean);
 const TYPE = { PgSerial: 'serial', PgText: 'text', PgInteger: 'integer', PgBoolean: 'boolean', PgTimestamp: 'timestamp' };

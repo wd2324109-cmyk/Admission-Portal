@@ -15,7 +15,7 @@ export default function Logs() {
     <div className="filters"><Segmented label="Log" items={[['students', 'Student changes'], ['vacancies', 'Seat changes']]} value={kind} onChange={setKind} /></div>
     <section className="panel">
       <div className="toolbar">
-        <input className="grow" type="search" aria-label="Search" placeholder={students ? 'Search name / EMIS / user' : 'Search district / EMIS / user'} value={search} onChange={e => setSearch(e.target.value)} />
+        <input className="grow" type="search" aria-label="Search" value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="Class" value={cls} onChange={e => setCls(e.target.value)}><option value="">All classes</option>{[9, 10].map(c => <option key={c} value={c}>Class {c}</option>)}</select>
       </div>
       <Alert>{error}</Alert>
@@ -25,9 +25,9 @@ export default function Logs() {
             <td>{l.name || (l.tag1 === 'LIST_REQUEST' ? `DMS ${l.district}` : '—')}</td>
             <td>{l.tag1 === 'LIST_REQUEST' ? `List request (${l.tag2 === 'DONE' ? 'done' : 'waiting'})` : <>{l.updateStatusBefore || 'start'} → {l.updateStatusAfter || 'none'}</>}</td>
             <td>{l.newSchoolName || '—'}</td><td>{l.remark1 || '—'}</td></tr>)}</tbody></Table>
-        : <Table><thead><tr><th>#</th><th>Time</th><th>User</th><th>Class</th><th>District</th><th>School</th><th>Seat group</th><th>EMIS</th><th>Change</th></tr></thead>
+        : <Table><thead><tr><th>#</th><th>Time</th><th>User</th><th>Class</th><th>District</th><th>School</th><th>Seat group</th><th>Seat ref</th><th>EMIS</th><th>Change</th></tr></thead>
           <tbody>{rows.map(l => <tr key={l.id}><td>{l.id}</td><td>{ts(l.updatedAt)}</td><td>{l.updatedBy}</td><td>{l.classLevel}</td><td>{l.newDistrict}</td><td>{l.newSchoolName || '—'}</td>
-            <td>{l.gender} / {l.medium} / {l.community}</td><td>{l.vacancyRefNo ?? '—'}</td><td>{l.updateStatusBefore} → {l.updateStatusAfter}</td></tr>)}</tbody></Table>}
+            <td>{l.gender} / {l.medium} / {l.community}</td><td>{l.seatRef || '—'}</td><td>{l.holderEmis ?? '—'}</td><td>{l.updateStatusBefore} → {l.updateStatusAfter}</td></tr>)}</tbody></Table>}
       {loading && !rows.length && !error && <p className="empty" role="status">Loading…</p>}
       {!loading && !rows.length && !error && <Empty>No entries.</Empty>}
     </section>

@@ -409,6 +409,10 @@
      "type": "integer"
     },
     {
+     "name": "Other marks",
+     "type": "integer"
+    },
+    {
      "name": "orank",
      "type": "integer"
     },
@@ -631,6 +635,10 @@
      "type": "integer"
     },
     {
+     "name": "Other marks",
+     "type": "integer"
+    },
+    {
      "name": "orank",
      "type": "integer"
     },
@@ -672,6 +680,10 @@
     },
     {
      "name": "tag2",
+     "type": "text"
+    },
+    {
+     "name": "remark2",
      "type": "text"
     }
    ]
@@ -952,6 +964,88 @@
     {
      "name": "remarks",
      "type": "text"
+    }
+   ]
+  },
+  {
+   "name": "Student_files_9th",
+   "columns": [
+    {
+     "name": "id",
+     "type": "serial"
+    },
+    {
+     "name": "student_id",
+     "type": "integer"
+    },
+    {
+     "name": "emis",
+     "type": "integer"
+    },
+    {
+     "name": "file_group",
+     "type": "text"
+    },
+    {
+     "name": "file_type",
+     "type": "text"
+    },
+    {
+     "name": "file_name",
+     "type": "text"
+    },
+    {
+     "name": "file_url",
+     "type": "text"
+    },
+    {
+     "name": "uploaded_by",
+     "type": "text"
+    },
+    {
+     "name": "uploaded_at",
+     "type": "timestamp"
+    }
+   ]
+  },
+  {
+   "name": "Student_files_10th",
+   "columns": [
+    {
+     "name": "id",
+     "type": "serial"
+    },
+    {
+     "name": "student_id",
+     "type": "integer"
+    },
+    {
+     "name": "emis",
+     "type": "integer"
+    },
+    {
+     "name": "file_group",
+     "type": "text"
+    },
+    {
+     "name": "file_type",
+     "type": "text"
+    },
+    {
+     "name": "file_name",
+     "type": "text"
+    },
+    {
+     "name": "file_url",
+     "type": "text"
+    },
+    {
+     "name": "uploaded_by",
+     "type": "text"
+    },
+    {
+     "name": "uploaded_at",
+     "type": "timestamp"
     }
    ]
   }

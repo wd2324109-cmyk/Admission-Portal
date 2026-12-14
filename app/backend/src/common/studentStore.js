@@ -1,5 +1,6 @@
 import { students9th, students10th } from '../schema/index.js';
 import { HttpError } from './http.js';
+import { dobText } from './dates.js';
 
 export const CLASSES = [9, 10];
 const TABLES = { 9: students9th, 10: students10th };
@@ -8,12 +9,13 @@ export const parseClass = v => { const c = +v; if (!CLASSES.includes(c)) throw n
 
 const COMMON = ['district', 'block', 'udise', 'schoolType', 'schoolname', 'class', 'emis', 'name', 'dob', 'gender', 'community', 'medium', 'disabilityStatus', 'disabilityDesc',
   'phone', 'address', 'pincode', 'pass', 'orank', 'selectStatus', 'selectedCategory', 'admitStatus', 'newDistcName', 'newUdiseType', 'newUdiseCode', 'newSchoolName', 'tag1', 'remark1', 'tag2', 'remark2'];
-const UPPER = ['fatherName', 'motherName', 'mark1Quarterly', 'mark2Half', 'totalHighest', 'nmss', 'trust', 'otherMarks'];
+const UPPER = ['fatherName', 'motherName', 'mark1Quarterly', 'mark2Half', 'totalHighest', 'nmss', 'trust', 'isdeleted', 'batch'];
 export const hasColumn = (cls, key) => key in studentTable(cls);
 
 export function norm(row, cls) {
   const o = { id: row.id, classLevel: +cls };
   for (const k of [...COMMON, ...UPPER]) if (k in row) o[k] = row[k];
+  if ('dob' in o) o.dob = dobText(o.dob);
   o.total = row.totalHighest;
   o.mark1 = row.mark1Quarterly;
   o.mark2 = row.mark2Half;

@@ -1,25 +1,15 @@
-import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { seatCellKey, studentCellKey } from '../workflow/allocation.js';
+import { JOINED_CODES, WAITING_CODES } from '../workflow/statuses.js';
+import { availableSql, liveSeatSql } from './available.js';
 
-// A seat reference looks like  GT/Eng/Male/001  (community / medium / gender / running number inside the school's seat group).
-//
-// Where it is kept (no new columns; the 10 tables stay exactly as in the document):
-//   Vacancies_9th / _10th   -> "Group_code"  (class_level is an integer used by every seat query, so it cannot hold text)
-//   Students_master_9th     -> remark2       (tag2 already carries the TC stage: TC-RC / TC-SRC / TC-DONE)
-// A student shows the reference of the seat he or she is allotted to (Waiting, Selected, Not Joined - Pending) or occupies (Joined, TC-Waiting).
-// Any other status clears it. Students_master_10th has no free column, so class 10 students carry no reference.
 const clean = v => String(v ?? '').trim();
 const up = c => sql`upper(trim(coalesce(${c}, '')))`;
 const U = v => clean(v).toUpperCase();
 
-const medium3 = m => { const s = clean(m); return s ? s[0].toUpperCase() + s.slice(1, 3).toLowerCase() : ''; };
-const sexOf = g => ({ BOY: 'Male', GIRL: 'Female' })[U(g)] || clean(g);
+export const refOf = seat => clean(seat?.seatRef);
 
-export const REF_RE = /^[A-Z][A-Z-]*\/[A-Za-z]{1,3}\/[A-Za-z]+\/\d{3,}$/;
-export const isRef = v => REF_RE.test(clean(v));
-export const seatRef = (r, n) => [U(r.community), medium3(r.medium), sexOf(r.gender), String(n).padStart(3, '0')].join('/');
-
-const HOLD = ['1A', '2A', '7A'], JOIN = ['3A', '3B', '8A'];
+const WAITING = WAITING_CODES, HOLD = [...WAITING_CODES, '2A', '7A'], RESERVE = ['2A', '7A'], JOIN = JOINED_CODES;
 const rankOf = s => (Number.isInteger(s.orank) ? s.orank : Number.MAX_SAFE_INTEGER);
 
 const writeColumn = async (tx, T, column, pairs) => {
@@ -29,55 +19,62 @@ const writeColumn = async (tx, T, column, pairs) => {
   }
 };
 
-// Gives every seat row its reference. The running number follows the row id inside the seat group, which is the order the Vacancies screen has always used.
-// Returns the rows (with the reference filled in) in id order.
-export async function stampSeatRefs(tx, V, cls, only) {
-  const where = only ? and(eq(up(V.newDistrict), U(only.district)), eq(up(V.newUdiseCode), U(only.udise))) : undefined;
-  const rows = await tx.select().from(V).where(where).orderBy(asc(V.id)), no = new Map(), todo = [];
-  for (const r of rows) {
-    const k = seatCellKey(r, cls), n = (no.get(k) ?? 0) + 1; no.set(k, n);
-    const ref = seatRef(r, n);
-    if (r.groupCode !== ref) { todo.push([r.id, ref]); r.groupCode = ref; }
-  }
-  await writeColumn(tx, V, 'Group_code', todo);
-  return rows;
-}
+const liveSeats = (tx, V, only) => tx.select().from(V).where(only ? and(liveSeatSql(V), eq(up(V.newDistrict), U(only.district)), eq(up(V.newUdiseCode), U(only.udise))) : liveSeatSql(V)).orderBy(asc(V.id));
 
-// Makes the student side agree with the seat side. Safe to run any number of times; it only writes rows whose value is wrong.
-// `only` = { district, udise } limits the work to one school (used after a single status change).
 export async function reconcileSeatRefs(tx, V, T, cls, only) {
   if (!('remark2' in T)) return 0;
-  const seats = await stampSeatRefs(tx, V, cls, only);
-  const stWhere = only ? and(isNotNull(T.emis), eq(up(T.newDistcName), U(only.district)), eq(up(T.newUdiseCode), U(only.udise))) : isNotNull(T.emis);
+  const seats = await liveSeats(tx, V, only);
+  const refs = only ? [...new Set(seats.map(r => U(refOf(r))).filter(Boolean))] : [];
+  const atSchool = only && and(eq(up(T.newDistcName), U(only.district)), eq(up(T.newUdiseCode), U(only.udise)));
+  const stWhere = only ? and(isNotNull(T.emis), availableSql(T), refs.length ? or(atSchool, and(inArray(T.selectStatus, WAITING), inArray(up(T.remark2), refs))) : atSchool) : and(isNotNull(T.emis), availableSql(T));
   const studs = await tx.select().from(T).where(stWhere).orderBy(asc(T.id)).for('update');
 
-  const seatsBy = new Map(), studsBy = new Map();
+  const known = new Set(seats.map(refOf).filter(Boolean)), seatsBy = new Map(), studsBy = new Map();
   for (const r of seats) { const k = seatCellKey(r, cls); (seatsBy.get(k) ?? seatsBy.set(k, []).get(k)).push(r); }
   for (const s of studs) { const k = studentCellKey(s, cls); (studsBy.get(k) ?? studsBy.set(k, []).get(k)).push(s); }
 
-  const want = new Map();
+  const want = new Map(), pendingFor = new Map(), claimedSeat = new Set(), claimedStud = new Set();
+  const byRef = new Map();
+  for (const r of seats) { const k = U(refOf(r)); if (k && !byRef.has(k)) byRef.set(k, r); }
+  for (const s of studs) {
+    if (!WAITING.includes(clean(s.selectStatus))) continue;
+    const seat = byRef.get(U(s.remark2));
+    if (!seat || claimedSeat.has(seat.id) || (seat.holderEmis != null && seat.holderEmis !== s.emis)) continue;
+    want.set(s.id, clean(s.remark2)); pendingFor.set(seat.id, s.emis); claimedSeat.add(seat.id); claimedStud.add(s.id);
+  }
   for (const [k, list] of studsBy) {
-    const cell = seatsBy.get(k) ?? [], taken = new Set();
-    for (const x of cell) if (U(x.vacancyStatus) !== 'VACANT') taken.add(x.id);
+    const cell = seatsBy.get(k) ?? [];
+    const taken = new Set(cell.filter(x => claimedSeat.has(x.id) || ['RESERVED', 'JOINED'].includes(U(x.vacancyStatus))).map(x => x.id));
+    const owned = new Set(list.filter(s => claimedStud.has(s.id)).map(s => s.id));
     for (const s of list) {
-      if (!JOIN.includes(clean(s.selectStatus))) continue;
-      const seat = cell.find(x => U(x.vacancyStatus) === 'JOINED' && x.vacancyRefNo === s.emis);
-      if (seat) want.set(s.id, seat.groupCode);
+      if (owned.has(s.id)) continue;
+      const code = clean(s.selectStatus), mine = JOIN.includes(code) ? 'JOINED' : RESERVE.includes(code) ? 'RESERVED' : WAITING.includes(code) ? 'PENDING' : null;
+      if (!mine) continue;
+      const seat = cell.find(x => U(x.vacancyStatus) === mine && x.holderEmis === s.emis);
+      if (seat) { want.set(s.id, refOf(seat) || null); owned.add(s.id); taken.add(seat.id); if (mine === 'PENDING') pendingFor.set(seat.id, s.emis); }
     }
-    const free = new Map(cell.filter(x => !taken.has(x.id)).map(x => [x.groupCode, x]));
-    const holders = list.filter(s => HOLD.includes(clean(s.selectStatus))).sort((a, b) => rankOf(a) - rankOf(b) || a.id - b.id), waiting = [];
-    for (const s of holders) { if (isRef(s.remark2) && free.has(s.remark2)) { want.set(s.id, s.remark2); free.delete(s.remark2); } else waiting.push(s); }
-    const spare = [...free.keys()];
-    for (const s of waiting) want.set(s.id, spare.shift() ?? null);
+    const free = cell.filter(x => !taken.has(x.id));
+    const holders = list.filter(s => HOLD.includes(clean(s.selectStatus)) && !owned.has(s.id)).sort((a, b) => rankOf(a) - rankOf(b) || a.id - b.id), waiting = [];
+    const give = (s, seat) => { want.set(s.id, refOf(seat) || null); if (WAITING.includes(clean(s.selectStatus))) pendingFor.set(seat.id, s.emis); free.splice(free.indexOf(seat), 1); };
+    for (const s of holders) { const own = clean(s.remark2) && free.find(x => refOf(x) === clean(s.remark2)); if (own) give(s, own); else waiting.push(s); }
+    for (const s of waiting) { if (free.length) give(s, free[0]); else want.set(s.id, null); }
   }
 
   const todo = [];
   for (const s of studs) {
     const now = clean(s.remark2) || null, next = want.get(s.id) ?? null;
     if (next === now) continue;
-    if (next === null && !isRef(now)) continue; // never wipe text that is not a seat reference
+    if (next === null && !known.has(now)) continue;
     todo.push([s.id, next]);
   }
   await writeColumn(tx, T, 'remark2', todo);
+
+  for (const r of seats) {
+    const emis = pendingFor.get(r.id), status = U(r.vacancyStatus);
+    if (emis != null && (status !== 'PENDING' || (r.holderEmis != null && r.holderEmis !== emis)))
+      await tx.update(V).set({ vacancyStatus: 'PENDING', holderEmis: refOf(r) ? null : emis }).where(eq(V.id, r.id));
+    else if (emis == null && status === 'PENDING' && r.holderEmis != null)
+      await tx.update(V).set({ vacancyStatus: 'VACANT', holderEmis: null }).where(eq(V.id, r.id));
+  }
   return todo.length;
 }

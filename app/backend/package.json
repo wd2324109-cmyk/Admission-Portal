@@ -6,26 +6,36 @@
     "start": "node src/server.js",
     "db:push": "drizzle-kit push",
     "seed": "node src/seed.js",
-    "test": "node src/services/domain/selection.test.js && node src/services/domain/importMap.test.js && node src/services/domain/revert.test.js && node src/common/security.test.js && node src/common/msms.test.js && node src/common/seatRef.test.js",
-    "seed:sample": "node src/seed.js --sample",
+    "test": "node src/common/security.test.js && node src/common/msms.test.js && node src/common/seatRef.test.js && node src/common/access.test.js && node src/common/hardening.test.js && node src/common/routes.test.js && node src/db/profile.test.js && node src/spec/schema.test.js && node src/workflow/workflow.test.js && node src/common/freeze.test.js && node src/common/bucket.test.js && node src/common/excel.test.js",
     "reset:superadmin": "node src/resetSuperadmin.js",
-    "test:integration": "node test/workflow.integration.js",
     "db:ddl": "node src/dbDdl.js",
     "msms:check": "node src/msmsCheck.js",
-    "db:upgrade": "node src/dbUpgrade.js",
-    "stamp:refs": "node src/stampSeatRefs.js"
+    "stamp:refs": "node src/stampSeatRefs.js",
+    "db:setup": "node src/dbSetup.js",
+    "db:verify": "node src/dbVerify.js",
+    "reserve:selected": "node src/reserveSelected.js",
+    "test:db": "node test/fixes.integration.js",
+    "test:workflow-doc": "node test/workflowDoc.integration.js",
+    "dev:staging": "node --env-file=.env --env-file=.env.staging --watch src/server.js",
+    "start:staging": "node --env-file=.env --env-file=.env.staging src/server.js",
+    "db:ddl:staging": "node --env-file-if-exists=.env.staging src/dbDdl.js",
+    "test:staging": "node test/staging.integration.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "drizzle-orm": "^0.36.0",
+    "drizzle-orm": "^0.45.4",
+    "exceljs": "^4.4.0",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.2",
-    "pg": "^8.12.0",
-    "xlsx": "^0.18.5"
+    "pg": "^8.12.0"
   },
   "devDependencies": {
-    "drizzle-kit": "^0.28.0"
+    "drizzle-kit": "^0.31.11",
+    "embedded-postgres": "^17.12.0-beta.19"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }

@@ -17,3 +17,9 @@
 
   --sidebar-w: 264px; --topbar-h: 64px; --gutter: clamp(16px, 3vw, 40px);
 }
+
+:root {
+  --surface-2: #f7f9fc; --surface-3: #eef2f6; --glow: #e9eff7;
+  --tx-600: var(--navy-600); --tx-700: var(--navy-700); --tx-800: var(--navy-800); --tx-900: var(--navy-900);
+  color-scheme: light;
+}

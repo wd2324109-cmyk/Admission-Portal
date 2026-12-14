@@ -20,7 +20,6 @@ async function send(path, init) {
   } finally { clearTimeout(timer); }
 }
 
-/** True when the API answers at all (any HTTP status). Only a network failure or timeout counts as unreachable. */
 export async function serverReachable() {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 6000);
   try { await fetch(API + '/health', { cache: 'no-store', signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' }); return true; }
@@ -58,15 +57,24 @@ async function getFile(path, fallback) {
   return r;
 }
 
+const BLOCKED_TAB = 'Your browser blocked the new tab. Allow pop-ups for this portal and try again.';
+
 export async function openFile(path) {
-  const url = URL.createObjectURL(safeBlob(await (await getFile(path, 'Could not open file')).blob()));
+  const r = await getFile(path, 'Could not open file');
+  const url = URL.createObjectURL(safeBlob(await r.blob()));
   const w = window.open(url, '_blank', 'noopener,noreferrer');
-  if (!w) { URL.revokeObjectURL(url); throw new Error('Your browser blocked the new tab. Allow pop-ups for this portal and try again.'); }
+  if (!w) { URL.revokeObjectURL(url); throw new Error(BLOCKED_TAB); }
   setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
 }
 
 export async function fileBlob(path) {
   return safeBlob(await (await getFile(path, 'Could not load file')).blob());
+}
+
+export async function fileSource(path) {
+  const r = await getFile(path, 'Could not load file');
+  const blob = safeBlob(await r.blob()), url = URL.createObjectURL(blob);
+  return { url, type: blob.type, revoke: () => URL.revokeObjectURL(url) };
 }
 
 const cleanName = n => String(n || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120) || 'download.xlsx';
